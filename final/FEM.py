@@ -6,7 +6,6 @@ from scipy.special import factorial
 
 basis_order = 1
 
-
 ### POLYNOMIAL COEFFICIENTS
 poly_coeff = np.zeros([basis_order+1, basis_order+1])
 
@@ -107,17 +106,17 @@ with pygmsh.occ.Geometry() as geom:
     gamma = 1j * k0 + 1 / (2 * R)
 
     # resolution l_0= 0.03m
-    # geom.characteristic_length_min = 0.15
-    geom.characteristic_length_max = 0.15
+    geom.characteristic_length_min = 5
+    geom.characteristic_length_max = 5
 
     
     disk1 = geom.add_disk([0, 0.0, 0.0], R)
     # disk2 = geom.add_disk([0, 0.0, 0.0], a)
 
-    if scatterer == "Dielectric":
-        flat = geom.boolean_fragments(disk1, disk2)
-    else:
-        flat = geom.boolean_difference(disk1, disk2)
+    # if scatterer == "Dielectric":
+    #     flat = geom.boolean_fragments(disk1, disk2)
+    # else:
+    #     flat = geom.boolean_difference(disk1, disk2)
 
 
 
@@ -145,10 +144,10 @@ with pygmsh.occ.Geometry() as geom:
 
 
 #### MESH REPROCESSING
-element_numbers = {} # node : [up to 3 points], [I J K] type
-
+interior_elements = {} # node : [up to 3 points], [I J K] type
 edge_elements = {} # [min point, max node, n between] : node
 node_elements = {} # point : node
+element_keys = {}
 
 element_id = 0
 
@@ -163,46 +162,33 @@ for block in mesh.cells:
             # plt.plot([mesh.points[triangle[2],0], mesh.points[triangle[0],0]], [mesh.points[triangle[2],1], mesh.points[triangle[0],1]], color="black")
 
             
+            t = np.sort(triangle).tolist()
+
+            I_node = t[0]
+            J_node = t[1]
+            K_node = t[2]
             for i in range(triangle_elements):
                 
-                t = np.sort(triangle).tolist()
-                I_node = t[0]
-                J_node = t[1]
-                K_node = t[2]
 
-                x = (I[i] * mesh.points[I_node,0] + J[i] * mesh.points[J_node,0] + K[i] * mesh.points[K_node,0]) / basis_order
-                y = (I[i] * mesh.points[I_node,1] + J[i] * mesh.points[J_node,1] + K[i] * mesh.points[K_node,1]) / basis_order
+                if I[i] != 0 and J[i] != 0 and K[i] != 0:
+                    interior_elements[f"{t} {[I[i], J[i], K[i]]}"] = element_id
+                    element_keys[element_id] = f"{t} {[I[i], J[i], K[i]]}"
 
-
-                if I[i] * J[i] * K[i] != 0:
                     element_id += 1
-                    element_numbers[element_id] = {
-                        "type" : "internal",
-                        "points" : triangle,
-                        "sub_node" : [I_node,J_node,K_node]
-                    }
 
                 elif (int(I[i] != 0) + int(J[i] != 0) + int(K[i] != 0)) == 1:
 
-
-                    node = [I_node, J_node, K_node][[I[i], J[i], K[i]].index(max([I[i], J[i], K[i]]))]
+                    node = np.sort(triangle)[np.array([I[i], J[i], K[i]]) > 0][0]
+                    
                     if node not in node_elements:
-                        element_id += 1
-                        element_numbers[element_id] = {
-                            "type" : "node",
-                            "points" : node,
-                            "sub_node" : 0
-                        }
-                        node_elements[node] = element_id
 
+                        node_elements[node] = element_id
+                        element_keys[element_id] = node
+
+                        element_id += 1
 
 
                 else:
-                    c = "orange"
-                    low_point = 0
-                    high_point = 0
-
-                    
                     
                     if(I[i] == 0):
                         sub_node = basis_order - K[i]
@@ -220,37 +206,65 @@ for block in mesh.cells:
                         high_point = J_node
 
                     if f"{low_point}, {high_point}, {sub_node}" not in edge_elements:
-                        element_id += 1
-                        element_numbers[element_id] = {
-                            "type" : "edge",
-                            "points" : [low_point, high_point],
-                            "sub_node" : 0
-                        }
-                        edge_elements[f"{low_point}, {high_point}, {sub_node}"] = element_id
-                        
 
+                        edge_elements[f"{[low_point, high_point]}, {sub_node}"] = element_id
+                        element_keys[element_id] = f"{[low_point, high_point]}, {sub_node}"
+                        
+                        element_id += 1
+num_elements = element_id
 
 #### REMOVE DIRICHLET NODES
 
 
 
+
 #### MATRIX ASSEMBLY
-num_nodes = len(element_numbers)
-interaction_matrix = np.zeros([num_nodes, num_nodes])
+
+interaction_matrix = np.zeros([num_elements, num_elements])
 
 # wave equation params TODO finish this
 alpha = 1
 beta = 1
 
+# for i in interior_elements.keys():
+#     print(i)
+
+# for i in edge_elements.keys():
+#     print(i)
+
+# for i in :
+#     print(i)
+print(element_keys[0])
 
 for block in mesh.cells:
     if block.type == "triangle":
         for triangle in block.data:
             IJK = np.sort(triangle)
-            for i1,j1,k1,itr in zip(I,J,K,range(triangle_elements)):
-                element1 = element_numbers[f"{[k for k in [i1,j1,k1] if k != 0]}"]
-                for i2,j2,k2 in zip(I,J,K)[0:itr]:
-                    element2 = element_numbers[f"{[k for k in [i1,j1,k1] if k != 0]}"]
+            for i1,j1,k1,itr1 in zip(I,J,K,range(triangle_elements)):
+                
+                node_list = IJK[(np.array([i1, j1, k1]) >0)]
+
+                if len(node_list) == 1:
+                    element1 = node_elements[int(node_list[0])]
+
+                elif len(node_list) == 2:
+                    element1 = edge_elements[f"{node_list.tolist()}, {basis_order - max([i1,j1,k1])}"]
+                
+                else:
+                    element1 = interior_elements[f"{IJK.tolist()} {[i1,j1,k1]}"]
+
+                for i2,j2,k2,itr2 in zip(I,J,K,range(triangle_elements)):
+                    node_list = IJK[(np.array([i2, j2, k2]) >0)]
+
+                    if len(node_list) == 1:
+                        element2 = node_elements[int(node_list[0])]
+
+                    elif len(node_list) == 2:
+                        element2 = edge_elements[f"{node_list.tolist()}, {basis_order - max([i2,j2,k2])}"]
+                    
+                    else:
+                        element2 = interior_elements[f"{IJK.tolist()} {[i2,j2,k2]}"]
+
                     
 
                     p1 = mesh.points[IJK[0]]
@@ -258,7 +272,7 @@ for block in mesh.cells:
                     p3 = mesh.points[IJK[2]]
                 
                     jacobian = ((p2[0] - p1[0]) * (p3[1] - p1[1]) - (p3[0] - p1[0]) * (p2[1] - p1[1]))
-                    
+
 
                     dN1dx = (p2[1] - p3[1]) / jacobian
                     dN2dx = (p3[1] - p1[1]) / jacobian
@@ -280,15 +294,15 @@ for block in mesh.cells:
 
                     inner_product_coefficients = np.array([1, N1N1, N1N2, N1N3, N2N2, N2N3, N3N3]) 
 
-                    integrals = precomputed_integrals[:,element1,element2] * inner_product_coefficients * np.abs(jacobian)
-                    
+                    integrals = precomputed_integrals[:,itr1,itr2] * inner_product_coefficients * np.abs(jacobian)
+
 
 
                     interaction_matrix[element1, element2] += np.sum(integrals[1:]) * alpha + beta * integrals[0] 
                     interaction_matrix[element2, element1] += np.sum(integrals[1:]) * alpha + beta * integrals[0] 
                 
             
-                
 
                 
-                
+for i in interaction_matrix:
+    print(i)
