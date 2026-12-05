@@ -224,7 +224,7 @@ interaction_matrix = np.zeros([num_elements, num_elements])
 
 # wave equation params TODO finish this
 alpha = 1
-beta = 1
+beta = 0
 
 # for i in interior_elements.keys():
 #     print(i)
@@ -234,7 +234,6 @@ beta = 1
 
 # for i in :
 #     print(i)
-print(element_keys[0])
 
 for block in mesh.cells:
     if block.type == "triangle":
@@ -297,12 +296,12 @@ for block in mesh.cells:
                     integrals = precomputed_integrals[:,itr1,itr2] * inner_product_coefficients * np.abs(jacobian)
 
 
-
                     interaction_matrix[element1, element2] += np.sum(integrals[1:]) * alpha + beta * integrals[0] 
-                    interaction_matrix[element2, element1] += np.sum(integrals[1:]) * alpha + beta * integrals[0] 
+                    if(element2 !=element1):
+                        interaction_matrix[element2, element1] += np.sum(integrals[1:]) * alpha + beta * integrals[0] 
                 
             
 
-                
+np.set_printoptions(precision=3)
 for i in interaction_matrix:
     print(i)
