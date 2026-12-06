@@ -4,304 +4,305 @@ import numpy as np
 from scipy.special import factorial
 
 
-basis_order = 1
+class FEM:
+    class __element:
+        def __init__(self, points, IJK, subelement_index = 0, FEM_instance = None):
+            self.FEM_instance = FEM_instance
+            self.points = points
+            self.coordinates = IJK
 
-### POLYNOMIAL COEFFICIENTS
-poly_coeff = np.zeros([basis_order+1, basis_order+1])
+            self.__used = self.coordinates != 0
+            self.used_points = points[self.__used]
+            self.used_coordinates = points[self.__used]
 
-poly_coeff[:,0] = 1
+            self.position = self.coordinates @ FEM_instance.mesh.points[self.points] / FEM_instance.basis_order
 
-for i in range(basis_order+1):
+            self.type = ["node", "edge", "interior"][np.size(self.used_points)]
 
-    for j in range(i):
-        times_x = poly_coeff[i,0:-1] * basis_order
+        def __eq__(self, other):
+            return (self.used_coordinates == other.used_coordinates) and (self.used_points == other.used_points)
 
-        poly_coeff[i,:] *= -j
+    def __init__(self, basis_order=1): 
+        self.basis_order = basis_order
+        self.triangle_elements = int((self.basis_order + 1) * (self.basis_order+2) / 2) 
 
-        poly_coeff[i,1:] += times_x
+        self.dirichlet_edges = [1]
 
+        self.__generate_basis_polynomial_coefficients()
+        self.__generate_indexing()
+        self.__precompute_integrals()
+        self.set_parameters()
 
-    poly_coeff[i,:] /= (factorial(i))
-
-
-triangle_elements = int((basis_order + 1) * (basis_order+2) / 2)
-
-
-# GENERATE INDEXING
-I = np.zeros(triangle_elements, dtype="i")
-J = np.zeros(triangle_elements, dtype="i")
-K = np.zeros(triangle_elements, dtype="i")
-
-
-i = basis_order
-k = 0
-j = 0
-for itr in range(triangle_elements):
-
-    I[itr] = i
-    J[itr] = basis_order - i - k
-    K[itr] = k
+    def set_parameters(self): # use this to set wave equation parameters, etc
+        self.alpha = 1
+        self.beta = 1
 
 
+    def __generate_basis_polynomial_coefficients(self):
+        self.poly_coeff = np.zeros([self.basis_order+1, self.basis_order+1])
 
-    if i == 0:
-        k += 1
-        i = basis_order - k
-    else:
-        i -= 1
+        self.poly_coeff[:,0] = 1
 
+        for i in range(self.basis_order+1):
 
+            for j in range(i):
+                times_x = self.poly_coeff[i,0:-1] * self.basis_order
 
+                self.poly_coeff[i,:] *= -j
 
-### INTEGRAL SOLVING
-
-
-diffed = [[0,0] ,[1,1], [1,2], [1,3], [2,2], [2,3], [3,3]]
-ITRS = range(len(I))
-
-precomputed_integrals = np.zeros((len(diffed), triangle_elements, triangle_elements))
-# very luca-esque bit here
-for diff_itr in range(len(diffed)):
-    d1, d2 = diffed[diff_itr]
-    for i1,j1,k1,element1 in zip(I,J,K,ITRS): # i j k represent the order of each polynomial 
-        for i2,j2,k2,element2 in zip(I,J,K,ITRS): # i j k represent the order of each polynomial 
-            for L1_1 in range(i1 + 1):
-                for L2_1 in range(j1 + 1):
-                    for L3_1 in range(k1 + 1):
-                        for L1_2 in range(i2 + 1):
-                            for L2_2 in range(j2 + 1):
-                                for L3_2 in range(k2 + 1):
-                                    c = poly_coeff[i1,L1_1] * poly_coeff[j1,L2_1] * poly_coeff[k1,L3_1] * poly_coeff[i2,L1_2] * poly_coeff[j2,L2_2] * poly_coeff[k2,L3_2] * ((int(d1 == 1) * L1_1) + (int(d1 == 2) * L2_1) + (int(d1 == 3) * L3_1) + int(d1 == 0)) * ((int(d2 == 1) * L1_2) + (int(d2 == 2) * L2_2) + (int(d2 == 3) * L3_2) + int(d2 == 0))
-                                    precomputed_integrals[diff_itr,element1,element2] += c * factorial(L1_1 + L1_2 - int(d1 == 1) - int(d2 == 1)) * factorial(L2_1 + L2_2 - int(d1 == 2) - int(d2 == 2)) * factorial(L3_1 + L3_2 - int(d1 == 3) - int(d2 == 3)) / factorial(L1_1 + L2_1 + L3_1 + L1_2 + L2_2 + L3_2 + int(d1 == 0) + int(d2 == 0))
-                                    if element1 != element2 and d1 != d2:
-                                        precomputed_integrals[diff_itr,element2,element1] += c * factorial(L1_1 + L1_2 - int(d1 == 1) - int(d2 == 1)) * factorial(L2_1 + L2_2 - int(d1 == 2) - int(d2 == 2)) * factorial(L3_1 + L3_2 - int(d1 == 3) - int(d2 == 3)) / factorial(L1_1 + L2_1 + L3_1 + L1_2 + L2_2 + L3_2)
-
-precomputed_line_integrals = np.zeros((basis_order+1, basis_order+1))
-for i in range(basis_order+1):
-    for j in range(basis_order+1):
-
-        b1_L1_order = i
-        b1_L2_order = basis_order - i
-
-        b2_L1_order = j
-        b2_L2_order = basis_order - j
-
-        for l1_1 in range(b1_L1_order + 1):
-            for l2_1 in range(b1_L2_order + 1):
-                for l1_2 in range(b2_L1_order + 1):
-                    for l2_2 in range(b2_L2_order + 1):
-                        precomputed_line_integrals[i,j] += poly_coeff[b1_L1_order, l1_1] * poly_coeff[b1_L2_order, l2_1] * poly_coeff[b2_L1_order, l1_2] * poly_coeff[b2_L2_order, l2_2] * factorial(l1_1 + l1_2) * factorial(l2_1 + l2_2) / factorial(l1_1 + l1_2 + l2_1 + l2_2 + 1)
+                self.poly_coeff[i,1:] += times_x
 
 
+            self.poly_coeff[i,:] /= (factorial(i))
+        
+    def __generate_indexing(self):
+        self.IJK = np.zeros([self.triangle_elements, 3], dtype="i")
 
-#### MESHING
-scatterer = ["Dielectric", "PEC"][0]
-with pygmsh.occ.Geometry() as geom:
-    R = 0.1
-    a = 0.015
-    tol = 1e-5
-    c0 = 299792458
-    f = 10e9
-    k0 = 2 * np.pi * f / c0
-    gamma = 1j * k0 + 1 / (2 * R)
 
-    # resolution l_0= 0.03m
-    geom.characteristic_length_min = 5
-    geom.characteristic_length_max = 5
+        i = self.basis_order
+        k = 0
+        j = 0
+        for itr in range(self.triangle_elements):
 
+            self.IJK[itr,:] = [i, self.basis_order - i - k, k]
+
+
+            if i == 0:
+                k += 1
+                i = self.basis_order - k
+            else:
+                i -= 1
     
-    disk1 = geom.add_disk([0, 0.0, 0.0], R)
-    # disk2 = geom.add_disk([0, 0.0, 0.0], a)
+    def __precompute_integrals(self):
 
-    # if scatterer == "Dielectric":
-    #     flat = geom.boolean_fragments(disk1, disk2)
-    # else:
-    #     flat = geom.boolean_difference(disk1, disk2)
+        diffed = [[0,0] ,[1,1], [1,2], [1,3], [2,2], [2,3], [3,3]]
 
+        self.precomputed_integrals = np.zeros((len(diffed), self.triangle_elements, self.triangle_elements))
+        # very luca-esque bit here
+        for diff_itr in range(len(diffed)):
+            d1, d2 = diffed[diff_itr]
+            for element1 in range(self.triangle_elements): # i j k represent the order of each polynomial 
+                i1 = self.IJK[element1, 0]
+                j1 = self.IJK[element1, 1]
+                k1 = self.IJK[element1, 2]
+                for element2 in range(self.triangle_elements): # i j k represent the order of each polynomial 
+                    i2 = self.IJK[element2, 0]
+                    j2 = self.IJK[element2, 1]
+                    k2 = self.IJK[element2, 2]
+                    for L1_1 in range(i1 + 1):
+                        for L2_1 in range(j1 + 1):
+                            for L3_1 in range(k1 + 1):
+                                for L1_2 in range(i2 + 1):
+                                    for L2_2 in range(j2 + 1):
+                                        for L3_2 in range(k2 + 1):
+                                            c = self.poly_coeff[i1,L1_1] * self.poly_coeff[j1,L2_1] * self.poly_coeff[k1,L3_1] * self.poly_coeff[i2,L1_2] * self.poly_coeff[j2,L2_2] * self.poly_coeff[k2,L3_2] * ((int(d1 == 1) * L1_1) + (int(d1 == 2) * L2_1) + (int(d1 == 3) * L3_1) + int(d1 == 0)) * ((int(d2 == 1) * L1_2) + (int(d2 == 2) * L2_2) + (int(d2 == 3) * L3_2) + int(d2 == 0))
+                                            self.precomputed_integrals[diff_itr,element1,element2] += c * factorial(L1_1 + L1_2 - int(d1 == 1) - int(d2 == 1)) * factorial(L2_1 + L2_2 - int(d1 == 2) - int(d2 == 2)) * factorial(L3_1 + L3_2 - int(d1 == 3) - int(d2 == 3)) / factorial(L1_1 + L2_1 + L3_1 + L1_2 + L2_2 + L3_2 + int(d1 == 0) + int(d2 == 0))
+                                            if element1 != element2 and d1 != d2:
+                                                self.precomputed_integrals[diff_itr,element2,element1] += c * factorial(L1_1 + L1_2 - int(d1 == 1) - int(d2 == 1)) * factorial(L2_1 + L2_2 - int(d1 == 2) - int(d2 == 2)) * factorial(L3_1 + L3_2 - int(d1 == 3) - int(d2 == 3)) / factorial(L1_1 + L2_1 + L3_1 + L1_2 + L2_2 + L3_2)
 
+        self.precomputed_line_integrals = np.zeros((self.basis_order+1, self.basis_order+1))
+        for i in range(self.basis_order+1):
+            for j in range(self.basis_order+1):
 
-    mesh = geom.generate_mesh()
+                b1_L1_order = i
+                b1_L2_order = self.basis_order - i
 
-    #----------------#
-    # Identify outer ABC edges
-    #----------------#
+                b2_L1_order = j
+                b2_L2_order = self.basis_order - j
 
-    outer_edges = []
+                for l1_1 in range(b1_L1_order + 1):
+                    for l2_1 in range(b1_L2_order + 1):
+                        for l1_2 in range(b2_L1_order + 1):
+                            for l2_2 in range(b2_L2_order + 1):
+                                self.precomputed_line_integrals[i,j] += self.poly_coeff[b1_L1_order, l1_1] * self.poly_coeff[b1_L2_order, l2_1] * self.poly_coeff[b2_L1_order, l1_2] * self.poly_coeff[b2_L2_order, l2_2] * factorial(l1_1 + l1_2) * factorial(l2_1 + l2_2) / factorial(l1_1 + l1_2 + l2_1 + l2_2 + 1)
+    
+    def compute_mesh(self):
+                
+        #### MESHING
+        scatterer = ["Dielectric", "PEC"][0]
+        with pygmsh.occ.Geometry() as geom:
+            R = 0.1
+            a = 0.015
+            tol = 1e-5
+            c0 = 299792458
+            f = 10e9
+            k0 = 2 * np.pi * f / c0
+            gamma = 1j * k0 + 1 / (2 * R)
 
-    for block in mesh.cells:
-        if block.type != "line":
-            continue
-
-        for edge in block.data:
-            i, j = edge
-
-            ri = np.linalg.norm(mesh.points[i, :2])
-            rj = np.linalg.norm(mesh.points[j, :2])
-
-            if abs(ri - R) < tol and abs(rj - R) < tol:
-                outer_edges.append((i, j))
-
-
-
-#### MESH REPROCESSING
-interior_elements = {} # node : [up to 3 points], [I J K] type
-edge_elements = {} # [min point, max node, n between] : node
-node_elements = {} # point : node
-element_keys = {}
-
-element_id = 0
-
-#### IMPORTANT NOTE: point numbers for I J K should always be I < J < K. This isn't real I'm just deciding a convention to use here.
-
-for block in mesh.cells:
-    if block.type == "triangle":
-        for triangle in block.data:
-            # print(i)
-            # plt.plot([mesh.points[triangle[0],0], mesh.points[triangle[1],0]], [mesh.points[triangle[0],1], mesh.points[triangle[1],1]], color="black")
-            # plt.plot([mesh.points[triangle[1],0], mesh.points[triangle[2],0]], [mesh.points[triangle[1],1], mesh.points[triangle[2],1]], color="black")
-            # plt.plot([mesh.points[triangle[2],0], mesh.points[triangle[0],0]], [mesh.points[triangle[2],1], mesh.points[triangle[0],1]], color="black")
+            # resolution l_0= 0.03m
+            geom.characteristic_length_min = 5
+            geom.characteristic_length_max = 5
 
             
-            t = np.sort(triangle).tolist()
+            disk1 = geom.add_disk([0, 0.0, 0.0], R)
+            # disk2 = geom.add_disk([0, 0.0, 0.0], a)
 
-            I_node = t[0]
-            J_node = t[1]
-            K_node = t[2]
-            for i in range(triangle_elements):
-                
+            # if scatterer == "Dielectric":
+            #     flat = geom.boolean_fragments(disk1, disk2)
+            # else:
+            #     flat = geom.boolean_difference(disk1, disk2)
 
-                if I[i] != 0 and J[i] != 0 and K[i] != 0:
-                    interior_elements[f"{t} {[I[i], J[i], K[i]]}"] = element_id
-                    element_keys[element_id] = f"{t} {[I[i], J[i], K[i]]}"
 
-                    element_id += 1
 
-                elif (int(I[i] != 0) + int(J[i] != 0) + int(K[i] != 0)) == 1:
+            self.mesh = geom.generate_mesh()
 
-                    node = np.sort(triangle)[np.array([I[i], J[i], K[i]]) > 0][0]
+            #----------------#
+            # Identify outer ABC edges
+            #----------------#
+
+            outer_edges = []
+
+            for block in self.mesh.cells:
+                if block.type != "line":
+                    continue
+
+                for edge in block.data:
+                    i, j = edge
+
+                    ri = np.linalg.norm(self.mesh.points[i, :2])
+                    rj = np.linalg.norm(self.mesh.points[j, :2])
+
+                    if abs(ri - R) < tol and abs(rj - R) < tol:
+                        outer_edges.append((i, j))
+
+        self.__order_elements()
+        self.__find_dirichlet_elements()
+
+        #### MESH REPROCESSING
+
+    def __find_boundary_nodes(self):
+        for block in self.mesh.cells:
+            if(block.type == "vertex"):
+                num_edges = len(block.data)
+        edges = [[]]
+        for block in self.mesh.cells:
+            edge = 0
+            if(block.type == "line"):
+                for point in block.data:
+                    if point[0] == edge + 1:
+                        edge += 1
+                        edges.append([])
+                    edges[edge].append(point[0])
+        self.edges = np.array(edges)
+
+    def __order_elements(self):
+        self.elements = []
+
+        triangle_num = 0
+
+        for block in self.mesh.cells:
+            if block.type == "triangle":
+                self.sub_element_map = np.zeros((np.size(block.data[:,0]), self.triangle_elements))
+                for t in block.data:
+                    triangle = np.sort(t)
+                    for sub_element in range(self.triangle_elements):
+                        s = self.__element(triangle, self.IJK[sub_element,:], sub_element, FEM_instance=self)
+                        if s.type != "interior" and s not in self.elements:
+                            self.elements.append(s)
+                            idx = len(self.elements) - 1
+                        else:
+                            idx = self.elements.index(s)
+
+                        self.sub_element_map[triangle_num, sub_element] = idx
+
+                    triangle_num += 1
+                            
+        self.num_elements = len(self.elements)
+    
+    def __find_dirichlet_elements(self):
+        self.dirichlet_elements = []
+        self.neumann_elements = []
+        self.element_map = np.zeros(self.num_elements)
+
+        self.__find_boundary_nodes()
+        itr = 0
+        for i in range(self.num_elements):
+
+            if len(np.intersect1d(self.edges[self.dirichlet_edges],self.elements[i].used_points)) != 0:
+                self.dirichlet_elements.append(i)
+                self.element_map[i] = -1
+    
+
+            elif len(np.intersect1d(self.edges,self.elements[i].used_points)) != 0:
+                self.neumann_elements.append(i)
+                self.element_map[i] = itr
+                itr += 1
+            
+            else:
+                self.element_map[i] = itr
+                itr += 1
+            
+
+
+        self.num_dirichlet_elements = len(self.dirichlet_elements)
+        
+    def assemble_matrix(self):
+        itr = 0
+        value_inner_product_matrix = np.zeros([self.num_elements - self.num_dirichlet_elements, self.num_elements - self.num_dirichlet_elements])
+        grad_inner_product_matrix = np.zeros([self.num_elements - self.num_dirichlet_elements, self.num_elements - self.num_dirichlet_elements])
+
+
+        for block in self.mesh.cells:
+            if block.type == "triangle":
+                for t in block.data:
+                    triangle = np.sort(t)
+                    points = self.mesh.points[triangle]
+
+                    for sub_element1 in range(self.triangle_elements):
+
+                        element1 = int(self.sub_element_map[itr, sub_element1])
+                        entry1 = int(self.element_map[element1])
+
+                        if  entry1 != -1:
+                            for sub_element2 in range(self.triangle_elements):
+                                element2 = int(self.sub_element_map[itr, sub_element2])
+                                entry2 = int(self.element_map[element2])
+                                if entry2 != -1:
+                                    
+                                    jacobian = np.cross(points[1,:] - points[0,:], points[2,:] - points[0,:])[2] # cross product returns a vector, probably useful for doing this in 3d but not here
+
+
+                                    dN1dx = (points[1][1] - points[2][1]) / jacobian
+                                    dN2dx = (points[2][1] - points[0][1]) / jacobian
+                                    dN3dx = (points[0][1] - points[1][1]) / jacobian
+
+                                    dN1dy = (points[2][0] - points[1][0]) / jacobian
+                                    dN2dy = (points[0][0] - points[2][0]) / jacobian
+                                    dN3dy = (points[1][0] - points[0][0]) / jacobian
+
+
+                                    N1N1 = (dN1dx * dN1dx) + (dN1dy * dN1dy)
+                                    N1N2 = (dN1dx * dN2dx) + (dN1dy * dN2dy)
+                                    N1N3 = (dN1dx * dN3dx) + (dN1dy * dN3dy)
+
+                                    N2N2 = (dN2dx * dN2dx) + (dN2dy * dN2dy)
+                                    N2N3 = (dN2dx * dN3dx) + (dN2dy * dN3dy)
+
+                                    N3N3 = (dN3dx * dN3dx) + (dN3dy * dN3dy)
+
+                                    inner_product_coefficients = np.array([1, N1N1, N1N2, N1N3, N2N2, N2N3, N3N3]) 
+
+                                    integrals = self.precomputed_integrals[:,sub_element1,sub_element2] * inner_product_coefficients * np.abs(jacobian)
+
+                                    value_inner_product_matrix[entry1, entry2] += integrals[0] 
+                                    grad_inner_product_matrix[entry1, entry2] += np.sum(integrals[1:])
+
+                                    if(element2 !=element1):
+                                        value_inner_product_matrix[entry2, entry1] += integrals[0]
+                                        grad_inner_product_matrix[entry2, entry1] += np.sum(integrals[1:])
+                                        
+
+                    itr += 1
+
+        self.interaction_matrix = self.alpha * value_inner_product_matrix + self.beta * grad_inner_product_matrix
+
                     
-                    if node not in node_elements:
-
-                        node_elements[node] = element_id
-                        element_keys[element_id] = node
-
-                        element_id += 1
-
-
-                else:
-                    
-                    if(I[i] == 0):
-                        sub_node = basis_order - K[i]
-                        low_point = J_node
-                        high_point = K_node
-
-                    elif(J[i] == 0):
-                        sub_node = basis_order - K[i]
-                        low_point = I_node
-                        high_point = K_node
-
-                    elif(K[i] == 0):
-                        sub_node = basis_order - J[i]
-                        low_point = I_node
-                        high_point = J_node
-
-                    if f"{low_point}, {high_point}, {sub_node}" not in edge_elements:
-
-                        edge_elements[f"{[low_point, high_point]}, {sub_node}"] = element_id
-                        element_keys[element_id] = f"{[low_point, high_point]}, {sub_node}"
                         
-                        element_id += 1
-num_elements = element_id
-
-#### REMOVE DIRICHLET NODES
-
-
-
-
-#### MATRIX ASSEMBLY
-
-interaction_matrix = np.zeros([num_elements, num_elements])
-
-# wave equation params TODO finish this
-alpha = 1
-beta = 0
-
-# for i in interior_elements.keys():
-#     print(i)
-
-# for i in edge_elements.keys():
-#     print(i)
-
-# for i in :
-#     print(i)
-
-for block in mesh.cells:
-    if block.type == "triangle":
-        for triangle in block.data:
-            IJK = np.sort(triangle)
-            for i1,j1,k1,itr1 in zip(I,J,K,range(triangle_elements)):
-                
-                node_list = IJK[(np.array([i1, j1, k1]) >0)]
-
-                if len(node_list) == 1:
-                    element1 = node_elements[int(node_list[0])]
-
-                elif len(node_list) == 2:
-                    element1 = edge_elements[f"{node_list.tolist()}, {basis_order - max([i1,j1,k1])}"]
-                
-                else:
-                    element1 = interior_elements[f"{IJK.tolist()} {[i1,j1,k1]}"]
-
-                for i2,j2,k2,itr2 in zip(I,J,K,range(triangle_elements)):
-                    node_list = IJK[(np.array([i2, j2, k2]) >0)]
-
-                    if len(node_list) == 1:
-                        element2 = node_elements[int(node_list[0])]
-
-                    elif len(node_list) == 2:
-                        element2 = edge_elements[f"{node_list.tolist()}, {basis_order - max([i2,j2,k2])}"]
-                    
-                    else:
-                        element2 = interior_elements[f"{IJK.tolist()} {[i2,j2,k2]}"]
-
                     
 
-                    p1 = mesh.points[IJK[0]]
-                    p2 = mesh.points[IJK[1]]
-                    p3 = mesh.points[IJK[2]]
-                
-                    jacobian = ((p2[0] - p1[0]) * (p3[1] - p1[1]) - (p3[0] - p1[0]) * (p2[1] - p1[1]))
 
 
-                    dN1dx = (p2[1] - p3[1]) / jacobian
-                    dN2dx = (p3[1] - p1[1]) / jacobian
-                    dN3dx = (p1[1] - p2[1]) / jacobian
 
-                    dN1dy = (p3[0] - p2[0]) / jacobian
-                    dN2dy = (p1[0] - p3[0]) / jacobian
-                    dN3dy = (p2[0] - p1[0]) / jacobian
-
-
-                    N1N1 = (dN1dx * dN1dx) + (dN1dy * dN1dy)
-                    N1N2 = (dN1dx * dN2dx) + (dN1dy * dN2dy)
-                    N1N3 = (dN1dx * dN3dx) + (dN1dy * dN3dy)
-
-                    N2N2 = (dN2dx * dN2dx) + (dN2dy * dN2dy)
-                    N2N3 = (dN2dx * dN3dx) + (dN2dy * dN3dy)
-
-                    N3N3 = (dN3dx * dN3dx) + (dN3dy * dN3dy)
-
-                    inner_product_coefficients = np.array([1, N1N1, N1N2, N1N3, N2N2, N2N3, N3N3]) 
-
-                    integrals = precomputed_integrals[:,itr1,itr2] * inner_product_coefficients * np.abs(jacobian)
-
-
-                    interaction_matrix[element1, element2] += np.sum(integrals[1:]) * alpha + beta * integrals[0] 
-                    if(element2 !=element1):
-                        interaction_matrix[element2, element1] += np.sum(integrals[1:]) * alpha + beta * integrals[0] 
-                
-            
-
-np.set_printoptions(precision=3)
-for i in interaction_matrix:
-    print(i)
+fem = FEM(1)
+fem.compute_mesh()
+fem.assemble_matrix()
