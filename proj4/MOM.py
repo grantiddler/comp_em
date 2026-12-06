@@ -4,12 +4,20 @@ from numpy.linalg import norm
 from scipy.special import hankel1, hankel2
 
 from scipy.special import jv, jvp, h2vp
+
+import time 
 ### EDGE GENERATION
 scatterer = "dielectric"
 
+start = time.time()
+
+er = 9
+mr = 1
+
 radius = 0.015
 
-fineness = 0.001 # maximum edge length
+fineness = 0.000025 # maximum edge length
+print(f"fineness: {fineness}")
 
 num_points = int(max(3, np.ceil(2 * np.pi * radius / fineness) ))
 
@@ -74,8 +82,7 @@ if scatterer == "PEC":
                 Z[m,n] = k0 * Z0 * len_edge * len_edge2 * hankel2(0, k0 * norm( midpoints[:,m] - midpoints[:,n])) / 4
                 Z[n,m] = Z[m, n]
 else :
-    er = 9
-    mr = 1
+
 
     Gi = lambda r:  hankel2(0, k0 * np.sqrt(er * mr) * np.abs(r)) / 4j
     # Gi = lambda r: 0
@@ -168,6 +175,8 @@ else:
 
 sigma_2D_num = 2 * np.pi * np.abs(F_MoM)**2
 
+end = time.time()
+print(f"time: {end - start}")
 
 ## DISPLAY THINGS:
 
@@ -250,6 +259,8 @@ kr = 1
 
 E_inc_grid = np.exp(-1j * k0 * x)   #incident electric field only at the midpoints of cylinder's boundary segments
 
+
+
 E_interior = np.zeros_like(s, dtype=complex)
 
 if scatterer == "dielectric":
@@ -270,6 +281,9 @@ if scatterer == "dielectric":
         E_interior += Sm[i] * (1j * k0 * Z0 * mr * H_boundary[i] * Gi(r) - E_boundary[i] * dGi_dn)
 
 cylinder_mask = (np.pow(x, 2) + np.pow(y, 2) <= 0.015 ** 2)
+cylinder_mask2 = (np.pow(x, 2) + np.pow(y, 2) > 0.015 ** 2)
+
+ki = np.sqrt(er) * k0
 for i in range(num_points):
     x_dif = x - midpoints[0, i]
     y_dif = y - midpoints[1, i]
@@ -280,7 +294,7 @@ for i in range(num_points):
     # plt.show()
 
     if scatterer == "PEC":
-        s += -1j *  k0 * Z0 * J[i] * Sm[i] * G0(r)
+        s[cylinder_mask2] += -1j *  k0 * Z0 * J[i] * Sm[i] * G0(r[cylinder_mask2])
     elif scatterer == "dielectric":   #Dielectric scatter-field calc
         # Outward normal vector at segment i
         normal = -midpoints[:, i] / norm(midpoints[:, i])
@@ -289,12 +303,16 @@ for i in range(num_points):
         dot_normal = (x_dif * normal[0] + y_dif * normal[1]) / r 
 
         # Normal derivative of the Green's function
-        dG_dn = (k0 / (4j)) * hankel2(1, k0 * r) * dot_normal
 
         # Dielectric scattered electric field
-        s += Sm[i] * (1j * k0 * Z0 * H_boundary[i] * G0(r) - E_boundary[i] * dG_dn)
+        dG_dn = (k0 / (4j)) * hankel2(1, k0 * r[cylinder_mask2]) * dot_normal[cylinder_mask2]
+        s[cylinder_mask2] += Sm[i] * (1j * k0 * Z0 * H_boundary[i] * G0(r[cylinder_mask2]) - E_boundary[i] * dG_dn)
+
+        dG_dn = (ki / (4j)) * hankel2(1, ki * r[cylinder_mask]) * dot_normal[cylinder_mask]
+        s[cylinder_mask] += Sm[i] * (1j * k0 * Z0 * H_boundary[i] * Gi(r[cylinder_mask]) - E_boundary[i] * dG_dn)
 
 
+s[cylinder_mask] += E_inc_grid[cylinder_mask]
 E_total = E_inc_grid + s  #total E field
 
 # s[cylinder_mask] = 0
@@ -303,11 +321,12 @@ s_plot = s.copy()
 
 if scatterer == "PEC":
     E_total[cylinder_mask] = 0
-    s_plot[cylinder_mask] = np.nan # np.nan replaces points inside cylinder with "not a value"
+    # s_plot[cylinder_mask] =  # np.nan replaces points inside cylinder with "not a value"
 
 elif scatterer == "dielectric":
     E_total[cylinder_mask] = E_interior[cylinder_mask]
-    s_plot[cylinder_mask] = np.nan
+
+
 
 if scatterer == "dielectric":
     r_grid = np.sqrt(x**2 + y**2)
@@ -320,8 +339,6 @@ if scatterer == "dielectric":
 
     print("Mean exterior |E|:",
           np.mean(np.abs(E_total[outside_ring])))
-
-plt.figure()
 
 plt.figure(figsize=(9, 5))
 
@@ -345,25 +362,33 @@ plt.tight_layout()
 plt.show()
 
 
-plt.imshow(np.abs(s_plot).T, cmap="viridis", extent=[a,b,a,b])
-plt.colorbar(label="Electric Field Magnitude (V/m)")
-plt.xlabel("x (m)")
-plt.ylabel("y (m)")
-plt.title("Scattered Electric Field Magnitude at 10 GHz")
-plt.show()
+fig, axes = plt.subplots(1,3, figsize=(15, 5))
 
-plt.imshow(np.angle(s_plot).T, cmap="twilight", extent=[a,b,a,b])
-plt.colorbar(label="Phase (radians)")
-plt.xlabel("x (m)")
-plt.ylabel("y (m)")
-plt.title("Scattered Electric Field Phase at 10 GHz")
-plt.show()
+ax = axes[0]
 
-plt.imshow(np.abs(E_total).T, cmap="viridis", extent=[a,b,a,b])
-plt.colorbar(label="Total Electric Field Magnitude (V/m)")
-plt.xlabel("x (m)")
-plt.ylabel("y (m)")
-plt.title("Total Electric Field at 10 GHz")
+im = ax.imshow(np.abs(s_plot).T, cmap="viridis", extent=[a,b,a,b])
+fig.colorbar(im, ax =ax, label="Electric Field Magnitude (V/m)")
+ax.set_xlabel("x (m)")
+ax.set_ylabel("y (m)")
+ax.set_title("Scattered Electric Field Magnitude at 10 GHz")
+
+ax = axes[1]
+
+
+im = ax.imshow(np.angle(s_plot).T, cmap="twilight", extent=[a,b,a,b])
+fig.colorbar(im, ax =ax, label="Phase (radians)")
+ax.set_xlabel("x (m)")
+ax.set_ylabel("y (m)")
+ax.set_title("Scattered Electric Field Phase at 10 GHz")
+
+ax = axes[2]
+
+
+im = ax.imshow(np.abs(E_total).T, cmap="viridis", extent=[a,b,a,b])
+fig.colorbar(im, ax =ax, label="Total Electric Field Magnitude (V/m)")
+ax.set_xlabel("x (m)")
+ax.set_ylabel("y (m)")
+ax.set_title("Total Electric Field at 10 GHz")
 plt.show()
 
 print("END OF SCRIPT")
