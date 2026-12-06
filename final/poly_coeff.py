@@ -1,6 +1,6 @@
 import numpy as np
 from scipy.special import factorial
-N = 2
+N = 3
 
 poly_coeff = np.zeros([N+1, N+1])
 
@@ -45,6 +45,7 @@ for itr in range(num_elements):
     else:
         i -= 1
 
+
 diffed = [[0,0] ,[1,1], [1,2], [1,3], [2,2], [2,3], [3,3]]
 precomputed_integrals = np.zeros((len(diffed), num_elements, num_elements))
 ITRS = range(len(I))
@@ -71,7 +72,7 @@ for diff_itr in range(len(diffed)):
 precomputed_line_integrals = np.zeros((N+1, N+1))
 for i in range(N+1):
     for j in range(N+1):
-    
+
         b1_L1_order = i
         b1_L2_order = N - i
 
@@ -84,8 +85,7 @@ for i in range(N+1):
                     for l2_2 in range(b2_L2_order + 1):
                         precomputed_line_integrals[i,j] += poly_coeff[b1_L1_order, l1_1] * poly_coeff[b1_L2_order, l2_1] * poly_coeff[b2_L1_order, l1_2] * poly_coeff[b2_L2_order, l2_2] * factorial(l1_1 + l1_2) * factorial(l2_1 + l2_2) / factorial(l1_1 + l1_2 + l2_1 + l2_2 + 1)
 
-
+print(poly_coeff)
 
 print(precomputed_line_integrals)
 # for i in range(len(diffed)):
-#     print(precomputed_integrals[i,:,:])
