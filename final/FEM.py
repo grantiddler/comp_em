@@ -1,7 +1,10 @@
 import pygmsh
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.special import factorial
+from scipy.special import factorial, jv, jvp, hankel2, h2vp
+from matplotlib.patches import Circle
+import time
+from matplotlib.tri import Triangulation
 
 
 class FEM:
@@ -28,22 +31,33 @@ class FEM:
         self.basis_order = basis_order
         self.triangle_elements = int((self.basis_order + 1) * (self.basis_order+2) / 2) 
 
-        self.dirichlet_edges = [-1]
-
         self.set_parameters()
 
         self.__generate_basis_polynomial_coefficients()
         self.__generate_indexing()
         self.__precompute_integrals()
 
-    def set_parameters(self): # use this to set wave equation parameters, TODO give these real values
-        # wave eq: - alpha * del^2 E + beta * E = poisson forcing
-        # neuman BCs: alpha * grad E + gamma * E = kappa on boundary (actually it's neumann when gamma is zero, robin otherwise)
-        # dirichlet BC: E = E_D on boundary
+    def set_parameters(self):
+
+        self.scatterer = "Dielectric"  # "PEC", "Dielectric", or "None"
+
+        self.c0 = 299792458
+        self.f = 10e9
+        self.k0 = 2 * np.pi * self.f / self.c0
+
+        # Outer domain radius, cylinder radius, relative permittivity and mesh size (m).
+        self.R = 0.1
+        self.a = 0.015
+        self.eps_r = 9
+        self.h = 0.005
+
         self.alpha = 1
-        self.beta = 1
-        self.gamma = 1
-        self.kappa = 1
+        self.beta = -self.k0**2
+
+        # Homogeneous first-order absorbing boundary condition for the scattered field.
+        self.kappa = 0
+        self.gamma = 1j * self.k0 + 1 / (2 * self.R)
+
 
     def __generate_basis_polynomial_coefficients(self):
         self.poly_coeff = np.zeros([self.basis_order+1, self.basis_order+1])
@@ -104,9 +118,11 @@ class FEM:
                                         for L3_2 in range(k2 + 1):
                                             c = self.poly_coeff[i1,L1_1] * self.poly_coeff[j1,L2_1] * self.poly_coeff[k1,L3_1] * self.poly_coeff[i2,L1_2] * self.poly_coeff[j2,L2_2] * self.poly_coeff[k2,L3_2] * ((int(d1 == 1) * L1_1) + (int(d1 == 2) * L2_1) + (int(d1 == 3) * L3_1) + int(d1 == 0)) * ((int(d2 == 1) * L1_2) + (int(d2 == 2) * L2_2) + (int(d2 == 3) * L3_2) + int(d2 == 0))
                                             self.precomputed_inner_product[diff_itr,element1,element2] += c * factorial(L1_1 + L1_2 - int(d1 == 1) - int(d2 == 1)) * factorial(L2_1 + L2_2 - int(d1 == 2) - int(d2 == 2)) * factorial(L3_1 + L3_2 - int(d1 == 3) - int(d2 == 3)) / factorial(L1_1 + L2_1 + L3_1 + L1_2 + L2_2 + L3_2 + int(d1 == 0) + int(d2 == 0))
-                                            if element1 != element2 and d1 != d2:
+                                            # Include both mixed derivative terms, even for the same basis function.
+                                            if d1 != d2:
                                                 self.precomputed_inner_product[diff_itr,element2,element1] += c * factorial(L1_1 + L1_2 - int(d1 == 1) - int(d2 == 1)) * factorial(L2_1 + L2_2 - int(d1 == 2) - int(d2 == 2)) * factorial(L3_1 + L3_2 - int(d1 == 3) - int(d2 == 3)) / factorial(L1_1 + L2_1 + L3_1 + L1_2 + L2_2 + L3_2)
 
+        # Reference-edge integrals of products of two basis functions.
         self.precomputed_line_inner_product = np.zeros((self.basis_order+1, self.basis_order+1))
         for i in range(self.basis_order+1):
             for j in range(self.basis_order+1):
@@ -123,6 +139,7 @@ class FEM:
                             for l2_2 in range(b2_L2_order + 1):
                                 self.precomputed_line_inner_product[i,j] += self.poly_coeff[b1_L1_order, l1_1] * self.poly_coeff[b1_L2_order, l2_1] * self.poly_coeff[b2_L1_order, l1_2] * self.poly_coeff[b2_L2_order, l2_2] * factorial(l1_1 + l1_2) * factorial(l2_1 + l2_2) / factorial(l1_1 + l1_2 + l2_1 + l2_2 + 1)
     
+        # Single basis function integrals, retained for general forcing terms.
         self.precomputed_integrals = np.zeros(self.triangle_elements)
         for i in range(self.triangle_elements):
             total = 0
@@ -138,88 +155,80 @@ class FEM:
                     self.precomputed_line_integrals[i] += self.poly_coeff[i, I] * self.poly_coeff[self.basis_order - i, J] * factorial(I) * factorial(J) / factorial(I + J + 1)
 
     def compute_mesh(self):
-                
+
         #### MESHING
-        scatterer = ["Dielectric", "PEC"][0]
+        tol = 1e-5
+        mesh_start = time.perf_counter()
         with pygmsh.occ.Geometry() as geom:
-            R = 0.1
-            a = 0.015
-            tol = 1e-5
-            c0 = 299792458
-            f = 10e9
-            k0 = 2 * np.pi * f / c0
-            gamma = 1j * k0 + 1 / (2 * R)
 
             # resolution l_0= 0.03m
-            geom.characteristic_length_min = 5
-            geom.characteristic_length_max = 5
+            # h sets the actual mesh size, rather than the free-space wavelength.
+            geom.characteristic_length_min = self.h
+            geom.characteristic_length_max = self.h
 
-            
-            disk1 = geom.add_disk([0, 0.0, 0.0], R)
-            # disk2 = geom.add_disk([0, 0.0, 0.0], a)
+            disk1 = geom.add_disk([0, 0, 0], self.R)
 
-            # if scatterer == "Dielectric":
-            #     flat = geom.boolean_fragments(disk1, disk2)
-            # else:
-            #     flat = geom.boolean_difference(disk1, disk2)
+            if self.scatterer != "None":
 
+                disk2 = geom.add_disk([0, 0, 0], self.a)
 
+                # Keep both material regions for dielectric; remove the PEC interior.
+                if self.scatterer == "Dielectric":
+                    geom.boolean_fragments([disk1], [disk2])
+
+                elif self.scatterer == "PEC":
+                    geom.boolean_difference([disk1], [disk2])
 
             self.mesh = geom.generate_mesh()
 
-            #----------------#
-            # Identify outer ABC edges
-            #----------------#
+        print("Gmsh generation time:",
+        time.perf_counter() - mesh_start)
+        #----------------#
+        # Identify outer ABC edges
+        #----------------#
+        self.outer_edges = []
+        self.inner_edges = []
 
-            outer_edges = []
+        for block in self.mesh.cells:
 
-            for block in self.mesh.cells:
-                if block.type != "line":
-                    continue
+            if block.type != "line":
+                continue
 
-                for edge in block.data:
-                    i, j = edge
+            for edge in block.data:
 
-                    ri = np.linalg.norm(self.mesh.points[i, :2])
-                    rj = np.linalg.norm(self.mesh.points[j, :2])
+                i, j = edge
 
-                    if abs(ri - R) < tol and abs(rj - R) < tol:
-                        outer_edges.append((i, j))
+                ri = np.linalg.norm(self.mesh.points[i, :2])
+                rj = np.linalg.norm(self.mesh.points[j, :2])
 
-        self.__order_elements()
-        self.__find_dirichlet_elements()
+                # Outer absorbing boundary
+                if abs(ri - self.R) < tol and abs(rj - self.R) < tol:
+                    self.outer_edges.append((i, j))
 
-
+                # Inner cylinder boundary
+                elif abs(ri - self.a) < tol and abs(rj - self.a) < tol:
+                    self.inner_edges.append((i, j))
 
         #### MESH REPROCESSING
 
-    def __find_boundary_nodes(self):
-        self.all_edge_nodes = []
-        for block in self.mesh.cells:
-            if(block.type == "vertex"):
-                num_edges = len(block.data)
-        edges = [[]]
-        for block in self.mesh.cells:
-            edge = 0
-            if(block.type == "line"):
-                for point in block.data:
-                    
-                    edges[edge].append(point[0])
-                    self.all_edge_nodes.append(point[0])
-                    if point[1] == edge:
-                        edge += 1
-                        edges.append([])
+        start = time.perf_counter()
+        self.__order_elements()
+        print("DOF ordering time:", time.perf_counter() - start)
 
-        self.edges = edges
+        start = time.perf_counter()
+        self.__find_dirichlet_elements()
+        print("Boundary identification time:", time.perf_counter() - start)
+
 
     def __order_elements(self):
         self.elements = []
 
         triangle_num = 0
+        n_tri = sum(len(block.data) for block in self.mesh.cells if block.type == "triangle")
+        self.sub_element_map = np.zeros((n_tri, self.triangle_elements), dtype=int) # subelement map [triangle, sub_element] -> element number
 
         for block in self.mesh.cells:
             if block.type == "triangle":
-                self.sub_element_map = np.zeros((np.size(block.data[:,0]), self.triangle_elements)) # subelement map [triangle, sub_element] -> element number
                 for t in block.data:
                     triangle = np.sort(t)
                     for sub_element in range(self.triangle_elements):
@@ -240,58 +249,126 @@ class FEM:
         self.num_elements = len(self.elements)
     
     def __find_dirichlet_elements(self):
+
         self.dirichlet_elements = []
         self.neumann_elements = []
-        self.element_map = np.zeros(self.num_elements) # element map [element number] -> entry in matrix
-        self.dirichlet_map = np.zeros(self.num_elements) # dirichlet mam [element number] -> entry in dirichlet matrix & vector
 
+        self.element_map = np.full(self.num_elements, -1, dtype=int) # element map [element number] -> entry in matrix
 
-        self.__find_boundary_nodes()
-        interaction_idx = 0
-        dirichlet_idx = 0
-        for i in range(self.num_elements):
-            is_edge = False
-            for edge in range(len(self.edges)):
-                if self.elements[i].type != "interior" and self.elements[i].used_points[0] in self.edges[edge] and (self.elements[i].type == "node" or self.elements[i].used_points[1] in self.edges[edge]):
-                    if edge in self.dirichlet_edges:
+        self.dirichlet_map = np.full(self.num_elements, -1, dtype=int) # dirichlet mam [element number] -> entry in dirichlet matrix & vector
 
-                        self.dirichlet_elements.append(i)
-                        self.element_map[i] = -1
-                        self.dirichlet_map[i] = dirichlet_idx
-                        dirichlet_idx += 1
+        # A map entry of -1 means the DOF is not included in that set.
+        self.dirichlet_values = np.zeros(self.num_elements, dtype=complex)
 
-                    else:
-                        self.neumann_elements.append(i)
-                        self.element_map[i] = interaction_idx
-                        self.dirichlet_map[i] = -1
-                        interaction_idx += 1
+        # Store the incident field at every DOF
+        self.incident_field = np.array([np.exp(-1j * self.k0 * e.position[0]) for e in self.elements])
 
-                    is_edge = True
+        inner_edges = [set(edge) for edge in self.inner_edges]
+        outer_edges = [set(edge) for edge in self.outer_edges]
 
-            if not is_edge:
-                self.element_map[i] = interaction_idx
-                self.dirichlet_map[i] = -1
-                interaction_idx += 1
+        itr = 0
+
+        for i, element in enumerate(self.elements):
+
+            support = set(element.used_points) 
+
+            #checks that the DOF actually lies on a particular boundary edge
+            on_inner = any(support.issubset(edge)for edge in inner_edges)
+
+            on_outer = any(support.issubset(edge) for edge in outer_edges)
+
+            # PEC Dirichlet condition
+            if self.scatterer == "PEC" and on_inner:
+
+                self.dirichlet_map[i] = len(self.dirichlet_elements)
+                self.dirichlet_elements.append(i)
+
+                # E_total = E_inc + E_sc = 0 on the PEC surface.
+                self.dirichlet_values[i] = -self.incident_field[i]
+
+            else:
+
+                self.element_map[i] = itr
+                itr += 1
+
+                if on_outer:
+                    self.neumann_elements.append(i)
 
         self.num_dirichlet_elements = len(self.dirichlet_elements)
         self.num_neumann_elements = len(self.neumann_elements)
+
+
+    ### assemble the boundary matrix
+    def assemble_ABC(self):
+        n = self.num_elements - self.num_dirichlet_elements
+        # Assemble only the outer-edge inner products; gamma is applied later.
+        B = np.zeros((n, n))
+
+        lookup = {
+            tuple(zip(e.used_points, e.used_coordinates)): i
+            for i, e in enumerate(self.elements)
+        }
+
+        p = self.basis_order
+
+        for edge in self.outer_edges:
+
+            a, b = sorted(edge)
+
+            # Physical edge length
+            L = np.linalg.norm(
+                self.mesh.points[a] - self.mesh.points[b]
+            )
+
+            # Identify all higher-order DOFs on edge
+            dofs = []
+
+            for q in range(p + 1):
+
+                key = tuple(
+                    (v, w) for v, w in
+                    [(a, q), (b, p - q)] if w != 0
+                )
+
+                global_idx = lookup[key]
+                dofs.append(int(self.element_map[global_idx]))
+
+            # Assemble boundary integral
+            for i in range(p + 1):
+                for j in range(p + 1):
+
+                    row = dofs[i]
+                    col = dofs[j]
+
+                    if row != -1 and col != -1:
+                        B[row, col] += (
+                            L *
+                            self.precomputed_line_inner_product[i, j]
+                        )
+
+        return B                   
+
         
     def assemble_matrix(self):
         itr = 0
         value_inner_product_matrix = np.zeros([self.num_elements - self.num_dirichlet_elements, self.num_elements - self.num_dirichlet_elements])
         grad_inner_product_matrix = np.zeros([self.num_elements - self.num_dirichlet_elements, self.num_elements - self.num_dirichlet_elements])
-        neumann_inner_product_matrix = np.zeros([self.num_elements - self.num_dirichlet_elements, self.num_elements - self.num_dirichlet_elements])
 
         self.dirichlet_interaction_matrix = np.zeros([self.num_elements - self.num_dirichlet_elements, self.num_dirichlet_elements])
  
-        self.poisson_forcing_interaction = np.zeros(self.num_elements - self.num_dirichlet_elements)
-        self.neumann_forcing_interaction = np.zeros(self.num_elements - self.num_dirichlet_elements)
+        self.poisson_forcing_interaction = np.zeros(self.num_elements - self.num_dirichlet_elements, dtype=complex)
 
         for block in self.mesh.cells:
             if block.type == "triangle":
                 for t in block.data:
                     triangle = np.sort(t)
                     points = self.mesh.points[triangle]
+                    # Free space by default; assign dielectric permittivity inside the cylinder.
+                    eps_r = 1
+                    if self.scatterer == "Dielectric":
+                        radii = np.linalg.norm(points[:, :2], axis=1)
+                        if np.all(radii <= self.a + 1e-5):
+                            eps_r = self.eps_r
 
                     jacobian = np.cross(points[1,:] - points[0,:], points[2,:] - points[0,:])[2] # cross product returns a vector, probably useful for doing this in 3d but not here
 
@@ -313,70 +390,428 @@ class FEM:
 
                     N3N3 = (dN3dx * dN3dx) + (dN3dy * dN3dy)
 
-                    on_edge = False
-                    if np.size(np.intersect1d(triangle, self.all_edge_nodes)) == 2:
-                        on_edge = True
-                        edge_points=np.intersect1d(triangle, self.all_edge_nodes)
-                        edge_len = np.linalg.norm(self.mesh.points[int(edge_points[0])] - self.mesh.points[int(edge_points[1])])
-
+                    inner_product_coefficients = np.array([1, N1N1, N1N2, N1N3, N2N2, N2N3, N3N3])
 
                     for sub_element1 in range(self.triangle_elements):
-
                         element1 = int(self.sub_element_map[itr, sub_element1])
                         entry1 = int(self.element_map[element1])
+                        if entry1 == -1:
+                            continue
 
                         for sub_element2 in range(self.triangle_elements):
                             element2 = int(self.sub_element_map[itr, sub_element2])
                             entry2 = int(self.element_map[element2])
 
+                            integrals = self.precomputed_inner_product[:, sub_element1, sub_element2] * inner_product_coefficients * np.abs(jacobian)
+                            mass = integrals[0]
+                            stiffness = np.sum(integrals[1:])
+                            K_ij = self.alpha * stiffness + self.beta * eps_r * mass
+
+                            # Dielectric contrast source, using the interpolated incident field.
+                            # This is zero in free space and for the PEC case.
+                            self.poisson_forcing_interaction[entry1] += (
+                                self.k0**2 * (eps_r - 1) * mass * self.incident_field[element2]
+                            )
+
                             if entry2 != -1:
-                                
-
-                                inner_product_coefficients = np.array([1, N1N1, N1N2, N1N3, N2N2, N2N3, N3N3]) 
-
-                                integrals = self.precomputed_inner_product[:,sub_element1,sub_element2] * inner_product_coefficients * np.abs(jacobian)
-
-                            if entry1 != -1 and entry2 != -1:
-
-                                value_inner_product_matrix[entry1, entry2] += integrals[0]
-
-                                grad_inner_product_matrix[entry1, entry2] += np.sum(integrals[1:])
-
-                                if on_edge and element1 in self.neumann_elements and element2 in self.neumann_elements: #TODO fix whatever is here
-                                    mask = np.logical_or(self.IJK[sub_element1] != 0,  self.IJK[sub_element2] != 0)
-                                    edge_nodes = triangle[mask]
-
-                                    neumann_inner_product_matrix[entry1, entry2] += self.precomputed_line_inner_product[self.IJK[sub_element1, mask][0], self.IJK[sub_element2, mask][0]] * edge_len
-                                    
-
-                            elif entry1 != -1 and self.dirichlet_map[element2] != -1:
-                                self.dirichlet_interaction_matrix[entry1, int(self.dirichlet_map[element2])] += np.sum(integrals[1:]) #interaction between dirichlet boundary elements and boundary interior elements
-
-                        if element1 in self.neumann_elements and on_edge:
-                            
-                            self.neumann_forcing_interaction[entry1] += self.precomputed_line_integrals[max(self.elements[element1].coordinates)] * edge_len
-                            
-                        self.poisson_forcing_interaction[element1] += self.precomputed_integrals[sub_element1] * np.abs(jacobian)
+                                value_inner_product_matrix[entry1, entry2] += eps_r * mass
+                                grad_inner_product_matrix[entry1, entry2] += stiffness
+                            else:
+                                #interaction between dirichlet boundary elements and boundary interior elements
+                                # Store the full stiffness + mass coupling to the prescribed DOF.
+                                col = self.dirichlet_map[element2]
+                                self.dirichlet_interaction_matrix[entry1, col] += K_ij
 
                     itr += 1
-        print(self.precomputed_line_inner_product)     
-        print(neumann_inner_product_matrix)
-        self.interaction_matrix = self.alpha * value_inner_product_matrix + self.beta * grad_inner_product_matrix + self.gamma * neumann_inner_product_matrix
+
+        # Combine stiffness, permittivity-weighted mass and outer ABC matrices.
+        neumann_inner_product_matrix = self.assemble_ABC()
+        self.interaction_matrix = (
+            self.alpha * grad_inner_product_matrix
+            + self.beta * value_inner_product_matrix
+            + self.gamma * neumann_inner_product_matrix
+        )
 
     def get_boundary_conditions(self):
-        # TODO figure out what these are meant to be
-        poisson_forcing = np.zeros(self.num_elements - self.num_dirichlet_elements) # charge density at each point
-        neumann_forcing = np.zeros(self.num_elements - self.num_dirichlet_elements)
-        dirichlet_forcing = np.zeros(self.num_dirichlet_elements) # edges of boundary
+        # Move known PEC values to the RHS: b = f - K_UD E_D.
+        # The homogeneous outer ABC contributes no additional forcing.
+        dirichlet_forcing = self.dirichlet_values[self.dirichlet_elements]
+        self.BC_vector = (
+            self.poisson_forcing_interaction
+            - self.dirichlet_interaction_matrix @ dirichlet_forcing
+        )
+        self.rhs = self.BC_vector
 
-        self.BC_vector = self.poisson_forcing_interaction * poisson_forcing_values + self.kappa * self.neumann_interaction * self.neumann_forcing_interaction - self.alpha * self.dirichlet_interaction_matrix @ dirichlet_forcing
+    def solve(self):
+        solution = np.linalg.solve(self.interaction_matrix, self.BC_vector)
+        # Reconstruct the full solution, including known Dirichlet values.
+        self.field_scattered = self.dirichlet_values.copy()
+        unknown = self.element_map != -1
+        self.field_scattered[unknown] = solution[self.element_map[unknown]]
+        self.field_total = self.field_scattered + self.incident_field
 
-                        
-                    
+    def analytical_PEC(self, x, y, n_max=30): #n_max is the cylindrical harmonic expansion can be changed
+
+        # Convert Cartesian coordinates to cylindrical coordinates
+        rho = np.sqrt(x**2 + y**2)
+        phi = np.arctan2(y, x)
+
+        E_sc = np.zeros_like(rho, dtype=complex)
+
+        # Cylindrical harmonic expansion
+        for n in range(-n_max, n_max + 1):
+
+            A_n = -(-1j)**n * (jv(n, self.k0 * self.a)/ hankel2(n, self.k0 * self.a))
+
+            E_sc += (A_n * hankel2(n, self.k0 * rho) * np.exp(1j * n * phi))
+
+        E_inc = np.exp(-1j * self.k0 * x)
+
+        E_total = E_inc + E_sc
+
+        return E_sc, E_total
+
+    def analytical_dielectric(self, x, y, n_max=30):
+
+        # Convert to cylindrical coordinates
+        rho = np.sqrt(x**2 + y**2)
+        phi = np.arctan2(y, x)
+
+        # Dielectric wavenumber
+        m = np.sqrt(self.eps_r)
+        kd = self.k0 * m
+
+        # Separate the interior and exterior regions
+        inside = rho < self.a
+        outside = ~inside
+
+        E_inc = np.exp(-1j * self.k0 * x)
+
+        E_sc = np.zeros_like(rho, dtype=complex)
+        E_total = np.zeros_like(rho, dtype=complex)
+
+        for n in range(-n_max, n_max + 1):
+
+            # Bessel and Hankel functions at cylinder boundary
+            J0 = jv(n, self.k0 * self.a)
+            J0_prime = jvp(n, self.k0 * self.a)
+
+            Jd = jv(n, kd * self.a)
+            Jd_prime = jvp(n, kd * self.a)
+
+            H0 = hankel2(n, self.k0 * self.a)
+            H0_prime = h2vp(n, self.k0 * self.a)
+
+            denominator = (H0_prime * Jd - m * H0 * Jd_prime)
+
+            # Scattering coefficient
+            A_n = (-1j)**n * (m * J0 * Jd_prime - J0_prime * Jd) / denominator
+
+            # Transmission coefficient
+            B_n = (-1j)**n * (J0 * H0_prime - J0_prime * H0) / denominator
+
+            # Scattered field outside the cylinder
+            E_sc[outside] += (A_n* hankel2(n, self.k0 * rho[outside])* np.exp(1j * n * phi[outside]))
+
+            # Total field inside the cylinder
+            E_total[inside] += (B_n * jv(n, kd * rho[inside]) * np.exp(1j * n * phi[inside]))
+
+        # Total field outside the cylinder
+        E_total[outside] = E_inc[outside] + E_sc[outside]
+
+        # Scattered field inside the cylinder
+        E_sc[inside] = E_total[inside] - E_inc[inside]
+
+        return E_sc, E_total
+    def calculate_error(self):
+
+        positions = np.array([e.position for e in self.elements])
+
+        x = positions[:, 0]
+        y = positions[:, 1]
+
+        rho = np.sqrt(x**2 + y**2)
+
+        if self.scatterer == "PEC":
+
+            valid = rho >= self.a - 1e-12
+
+            E_sc_exact, E_total_exact = self.analytical_PEC( x[valid], y[valid])
+
+        elif self.scatterer == "Dielectric":
+
+            # Include both interior and exterior DOFs
+            valid = np.ones_like(rho, dtype=bool)
+
+            E_sc_exact, E_total_exact = self.analytical_dielectric(x[valid], y[valid])
+
+        else:
+            return
+
+        # FEM fields
+        E_sc_FEM = self.field_scattered[valid]
+        E_total_FEM = self.field_total[valid]
+
+        # Relative scattered field error
+        error_sc = (np.linalg.norm(E_sc_FEM - E_sc_exact) / np.linalg.norm(E_sc_exact))
+
+        # Relative total field error
+        error_total = (np.linalg.norm(E_total_FEM - E_total_exact) / np.linalg.norm(E_total_exact))
+
+        print("\n--- Analytical Comparison ---")
+        print(f"Relative scattered field error: {error_sc * 100:.4f}%")
+        print(f"Relative total field error: {error_total * 100:.4f}%")
+
+        return error_sc, error_total
+
+    def plot_fields(self):
+
+        # Number of subdivisions used for visualization
+        n = max(8, 2 * self.basis_order)
+
+        # Generate barycentric sampling coordinates
+        bary = []
+
+        for i in range(n + 1):
+            for j in range(n + 1 - i):
+
+                L1 = i / n
+                L2 = j / n
+                L3 = 1 - L1 - L2
+
+                bary.append([L1, L2, L3])
+
+        bary = np.array(bary)
+
+        # Subdivide the reference triangle for plotting
+        ref_tri = Triangulation(bary[:, 0], bary[:, 1]).triangles
+
+        # Evaluate Grant's higher-order basis functions
+        N = np.zeros((len(bary), self.triangle_elements))
+
+        for q, (i, j, k) in enumerate(self.IJK):
+
+            P1 = np.polynomial.polynomial.polyval(
+                bary[:, 0], self.poly_coeff[i]
+            )
+
+            P2 = np.polynomial.polynomial.polyval(
+                bary[:, 1], self.poly_coeff[j]
+            )
+
+            P3 = np.polynomial.polynomial.polyval(
+                bary[:, 2], self.poly_coeff[k]
+            )
+
+            N[:, q] = P1 * P2 * P3
+
+        # Obtain the original triangular mesh
+        triangles = np.vstack([
+            block.data for block in self.mesh.cells
+            if block.type == "triangle"
+        ])
+
+        triangles = np.sort(triangles, axis=1)
+
+        vertices = self.mesh.points[triangles, :2]
+
+        # Convert barycentric coordinates to physical coordinates
+        positions = bary @ vertices
+
+        x = positions[:, :, 0].flatten()
+        y = positions[:, :, 1].flatten()
+
+        # Connectivity of the subdivided plotting triangles
+        plot_triangles = (ref_tri[None, :, :] + np.arange(len(triangles))[:, None, None]* len(bary)).reshape(-1, 3)
+
+        fields = [self.incident_field, self.field_scattered, self.field_total
+        ]
+
+        titles = [ "Incident Electric Field", "Scattered Electric Field","Total Electric Field"]
+
+        fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+
+        for ax, field, title in zip(axes, fields, titles):
+
+            # Evaluate the field using the higher-order basis functions
+            field_values = field[self.sub_element_map] @ N.T
+
+            plot = ax.tripcolor(
+                x, y, plot_triangles,
+                np.real(field_values.flatten()),
+                shading="gouraud",
+                cmap="RdBu_r"
+            )
+
+            ax.set_aspect("equal")
+            ax.set_xlabel("x (m)")
+            ax.set_ylabel("y (m)")
+            ax.set_title(title)
+
+            # Show the scatterer boundary
+            if self.scatterer != "None":
+
+                scatterer_circle = Circle(
+                    (0, 0),
+                    self.a,
+                    fill=False,
+                    edgecolor="black",
+                    linewidth=1.5,
+                    linestyle="--"
+                )
+
+                ax.add_patch(scatterer_circle)
+
+            fig.colorbar(plot, ax=ax)
+
+        fig.suptitle(
+            f"{self.scatterer} | "
+            f"Basis order = {self.basis_order} | "
+            f"h = {self.h} m"
+        )
+
+        plt.tight_layout()
+        # Compare the FEM and analytical PEC scattered fields
+        if self.scatterer in ["PEC", "Dielectric"]:
+
+            if self.scatterer == "PEC":
+                E_exact, _ = self.analytical_PEC(x, y)
+
+            else:
+                E_exact, _ = self.analytical_dielectric(x, y)
+
+            # Evaluate the higher-order FEM scattered field
+            E_FEM = (
+                self.field_scattered[self.sub_element_map] @ N.T
+            ).flatten()
+
+            error = np.abs(E_FEM - E_exact)
+
+            # Exclude plotting triangles extending inside the exact PEC circle
+            rho = np.sqrt(x**2 + y**2)
+
+            comparison_tri = Triangulation(x, y, plot_triangles)
+
+            # Only exclude the cylinder interior for PEC
+            if self.scatterer == "PEC":
+
+                comparison_tri.set_mask(
+                    np.any(
+                        rho[plot_triangles] < self.a - 1e-12,
+                        axis=1
+                    )
+                )
+
+            fig2, axes2 = plt.subplots(1, 3, figsize=(16, 5))
+
+            comparison_fields = [
+                np.real(E_exact),
+                np.real(E_FEM),
+                error
+            ]
+
+            comparison_titles = [
+                "Analytical Scattered Field",
+                "FEM Scattered Field",
+                "Absolute Error"
+            ]
+
+            vmax = max(
+                np.max(np.abs(np.real(E_exact))),
+                np.max(np.abs(np.real(E_FEM)))
+            )
+
+            for i, ax in enumerate(axes2):
+
+                if i == 2:
+                    plot = ax.tripcolor(
+                        comparison_tri,
+                        comparison_fields[i],
+                        shading="gouraud",
+                        cmap="inferno"
+                    )
+                else:
+                    plot = ax.tripcolor(
+                        comparison_tri,
+                        comparison_fields[i],
+                        shading="gouraud",
+                        cmap="RdBu_r",
+                        vmin=-vmax,
+                        vmax=vmax
+                    )
+
+                ax.add_patch(Circle(
+                    (0, 0), self.a,
+                    fill=False,
+                    edgecolor="black",
+                    linestyle="--"
+                ))
+
+                ax.set_aspect("equal")
+                ax.set_xlabel("x (m)")
+                ax.set_ylabel("y (m)")
+                ax.set_title(comparison_titles[i])
+
+                fig2.colorbar(plot, ax=ax)
+
+            fig2.suptitle(
+                f"{self.scatterer} Analytical Comparison | "
+                f"Order = {self.basis_order} | h = {self.h} m"
+            )
+
+            fig2.tight_layout()
+        plt.show()
 
 
+if __name__ == "__main__":
 
-np.set_printoptions(3)
-fem = FEM(1)
-fem.compute_mesh()
-fem.assemble_matrix()
+    total_start = time.perf_counter()
+
+    # Basis function generation and precomputation
+    start = time.perf_counter()
+    fem = FEM(3)
+    precompute_time = time.perf_counter() - start
+
+    # Mesh generation and DOF mapping
+    start = time.perf_counter()
+    fem.compute_mesh()
+    mesh_time = time.perf_counter() - start
+
+    # Matrix assembly and boundary conditions
+    start = time.perf_counter()
+    fem.assemble_matrix()
+    fem.get_boundary_conditions()
+    assembly_time = time.perf_counter() - start
+
+    # Solve the linear system
+    start = time.perf_counter()
+    fem.solve()
+    solve_time = time.perf_counter() - start
+
+    total_time = time.perf_counter() - total_start
+
+    # Simulation results
+    print("DOFs:", fem.num_elements)
+    print("Dirichlet DOFs:", fem.num_dirichlet_elements)
+    print("RHS norm:", np.linalg.norm(fem.BC_vector))
+    print("Maximum scattered field:", np.max(np.abs(fem.field_scattered)))
+
+    if fem.dirichlet_elements:
+        print("PEC boundary error:",
+              np.max(np.abs(fem.field_total[fem.dirichlet_elements])))
+
+    # Computational time results
+    print("\n--- Computational Time ---")
+    print(f"Basis order: {fem.basis_order}")
+    print(f"Mesh size: {fem.h} m")
+    print(f"Scatterer: {fem.scatterer}")
+    print(f"Precomputation time: {precompute_time:.4f} s")
+    print(f"Meshing time: {mesh_time:.4f} s")
+    print(f"Assembly time: {assembly_time:.4f} s")
+    print(f"Solve time: {solve_time:.4f} s")
+    print(f"Total time: {total_time:.4f} s")
+
+    if fem.scatterer in ["PEC", "Dielectric"]:
+        fem.calculate_error()
+
+    fem.plot_fields()
