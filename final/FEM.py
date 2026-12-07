@@ -227,23 +227,31 @@ class FEM:
         n_tri = sum(len(block.data) for block in self.mesh.cells if block.type == "triangle")
         self.sub_element_map = np.zeros((n_tri, self.triangle_elements), dtype=int) # subelement map [triangle, sub_element] -> element number
 
+        used_edges = - np.ones([len(self.mesh.points),len(self.mesh.points), self.basis_order+1])
+        used_nodes = - np.ones([len(self.mesh.points)])
+
         for block in self.mesh.cells:
             if block.type == "triangle":
                 for t in block.data:
                     triangle = np.sort(t)
                     for sub_element in range(self.triangle_elements):
                         s = self.__element(triangle, self.IJK[sub_element,:], sub_element, FEM_instance=self)
-                        if s.type != "interior" and s in self.elements:
-                            idx = self.elements.index(s)
-                            
+
+                        if s.type == "edge" and (used_edges[s.used_points[0], s.used_points[1], s.used_coordinates[0]] != -1):
+                            idx = used_edges[s.used_points[0], s.used_points[1], s.used_coordinates[0]]
+                        elif s.type == "node" and (used_nodes[s.used_points[0]] != -1):
+                            idx = used_nodes[s.used_points[0]]
                         else:
+                            idx = len(self.elements)
+                            if s.type == "edge":
+
+                                used_edges[s.used_points[0], s.used_points[1], s.used_coordinates[0]] = idx
+                            elif s.type == "node": 
+                                used_nodes[s.used_points[0]] = idx
+
                             self.elements.append(s)
-                            idx = len(self.elements) - 1
 
-                            
-
-                        self.sub_element_map[triangle_num, sub_element] = idx
-
+                        self.sub_element_map[triangle_num, sub_element] = int(idx)
                     triangle_num += 1
                             
         self.num_elements = len(self.elements)
