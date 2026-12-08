@@ -27,6 +27,8 @@ class FEM:
                 return False
             return ((self.used_coordinates == other.used_coordinates).all() and (self.used_points == other.used_points).all())
 
+
+        
     def __init__(self, basis_order=1): 
         self.basis_order = basis_order
         self.triangle_elements = int((self.basis_order + 1) * (self.basis_order+2) / 2) 
@@ -39,7 +41,7 @@ class FEM:
 
     def set_parameters(self):
 
-        self.scatterer = "Dielectric"  # "PEC", "Dielectric", or "None"
+        self.scatterer = "PEC"  # "PEC", "Dielectric", or "None"
 
         self.c0 = 299792458
         self.f = 10e9
@@ -560,17 +562,232 @@ class FEM:
         E_sc_FEM = self.field_scattered[valid]
         E_total_FEM = self.field_total[valid]
 
-        # Relative scattered field error
-        error_sc = (np.linalg.norm(E_sc_FEM - E_sc_exact) / np.linalg.norm(E_sc_exact))
+        # Normalized RMSE of scattered field
+        rmse_sc = np.sqrt(
+            np.sum(np.abs(E_sc_FEM - E_sc_exact)**2)
+            / np.sum(np.abs(E_sc_exact)**2)
+        )
 
-        # Relative total field error
-        error_total = (np.linalg.norm(E_total_FEM - E_total_exact) / np.linalg.norm(E_total_exact))
+        # Normalized RMSE of total field
+        rmse_total = np.sqrt(
+            np.sum(np.abs(E_total_FEM - E_total_exact)**2)
+            / np.sum(np.abs(E_total_exact)**2)
+        )
 
-        print("\n--- Analytical Comparison ---")
-        print(f"Relative scattered field error: {error_sc * 100:.4f}%")
-        print(f"Relative total field error: {error_total * 100:.4f}%")
+        print("\n--- RMSE Comparison ---")
+        print(f"Scattered Field RMSE: {rmse_sc * 100:.4f}%")
+        print(f"Total Field RMSE: {rmse_total * 100:.4f}%")
 
-        return error_sc, error_total
+        return rmse_sc, rmse_total
+
+    def sample_scattered_circle(self, radius, phi):
+
+            # Obtain triangular mesh
+            triangles = np.sort(np.vstack([
+                block.data for block in self.mesh.cells
+                if block.type == "triangle"
+            ]), axis=1)
+
+            xy = self.mesh.points[:, :2]
+
+            mesh_tri = Triangulation(
+                xy[:, 0], xy[:, 1], triangles
+            )
+
+            # Circular sampling contour
+            normal = np.column_stack(
+                (np.cos(phi), np.sin(phi))
+            )
+
+            points = radius * normal
+
+            # Identify the triangle containing each sample
+            ids = mesh_tri.get_trifinder()(
+                points[:, 0], points[:, 1]
+            )
+
+            if np.any(ids < 0):
+                raise ValueError(
+                    "Echo-width contour is outside FEM mesh."
+                )
+
+            v = xy[triangles[ids]]
+
+            # Calculate barycentric coordinates
+            M = np.stack(
+                (v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]),
+                axis=-1
+            )
+
+            inv_M = np.linalg.inv(M)
+
+            L23 = np.einsum(
+                'nij,nj->ni', inv_M, points - v[:, 0]
+            )
+
+            L = np.column_stack(
+                (1 - L23.sum(axis=1), L23)
+            )
+
+            # Radial derivatives of barycentric coordinates
+            dL23 = np.einsum(
+                'nij,nj->ni', inv_M, normal
+            )
+
+            dL = np.column_stack(
+                (-dL23.sum(axis=1), dL23)
+            )
+
+            E = np.zeros(len(phi), dtype=complex)
+            dE = np.zeros_like(E)
+
+            # Evaluate higher-order basis functions
+            for q, (i, j, k) in enumerate(self.IJK):
+
+                P = [
+                    np.polynomial.polynomial.polyval(
+                        L[:, t], self.poly_coeff[b]
+                    )
+                    for t, b in enumerate((i, j, k))
+                ]
+
+                dP = [
+                    np.polynomial.polynomial.polyval(
+                        L[:, t],
+                        np.polynomial.polynomial.polyder(
+                            self.poly_coeff[b]
+                        )
+                    ) * dL[:, t]
+                    for t, b in enumerate((i, j, k))
+                ]
+
+                N = P[0] * P[1] * P[2]
+
+                dN = (
+                    dP[0] * P[1] * P[2]
+                    + P[0] * dP[1] * P[2]
+                    + P[0] * P[1] * dP[2]
+                )
+
+                values = self.field_scattered[
+                    self.sub_element_map[ids, q]
+                ]
+
+                E += values * N
+                dE += values * dN
+
+            return E, dE
+
+    def calculate_echo_width(self, n_angles=720, n_max=50):
+
+        phi = np.linspace(
+            0, 2*np.pi, n_angles, endpoint=False
+        )
+
+        n = np.arange(-n_max, n_max + 1)
+
+        # Sampling radius between cylinder and ABC
+        r = (self.a + self.R) / 2
+
+        # FEM scattered field and radial derivative
+        E, dE = self.sample_scattered_circle(r, phi)
+
+        # Fourier decomposition of scattered field
+        F = np.exp(-1j * n[:, None] * phi)
+
+        E_n = F @ E / n_angles
+        dE_n = F @ dE / n_angles
+
+        # Numerical outgoing scattering coefficients
+        A_FEM = 1j * np.pi * r / 2 * (
+            jv(n, self.k0*r) * dE_n
+            - self.k0 * jvp(n, self.k0*r) * E_n
+        )
+
+        # Analytical scattering coefficients
+        ka = self.k0 * self.a
+
+        if self.scatterer == "PEC":
+
+            A_exact = (
+                -(-1j)**n * jv(n, ka)
+                / hankel2(n, ka)
+            )
+
+        elif self.scatterer == "Dielectric":
+
+            m = np.sqrt(self.eps_r)
+
+            J0 = jv(n, ka)
+            J0p = jvp(n, ka)
+
+            Jd = jv(n, m*ka)
+            Jdp = jvp(n, m*ka)
+
+            H0 = hankel2(n, ka)
+            H0p = h2vp(n, ka)
+
+            A_exact = (-1j)**n * (
+                m*J0*Jdp - J0p*Jd
+            ) / (
+                H0p*Jd - m*H0*Jdp
+            )
+
+        else:
+            return
+
+        # Far-field cylindrical harmonic expansion
+        far = np.exp(
+            1j * n[:, None] * (phi + np.pi/2)
+        )
+
+        # Bistatic echo-width
+        sigma_FEM = (
+            4 / self.k0 * np.abs(A_FEM @ far)**2
+        )
+
+        sigma_exact = (
+            4 / self.k0 * np.abs(A_exact @ far)**2
+        )
+
+        # Normalized RMSE
+        rmse = np.sqrt(
+            np.sum((sigma_FEM - sigma_exact)**2)
+            / np.sum(sigma_exact**2)
+        )
+
+        print("\n--- Bistatic Echo-Width Comparison ---")
+        print(f"RMSE: {rmse * 100:.4f}%")
+
+        # Plot analytical and FEM echo-width
+        plt.figure(figsize=(8, 5))
+
+        plt.plot(
+            np.degrees(phi), sigma_exact,
+            label="Analytical"
+        )
+
+        plt.plot(
+            np.degrees(phi), sigma_FEM,
+            "--", label="FEM"
+        )
+
+        plt.xlabel("Scattering Angle (deg)")
+        plt.ylabel("Bistatic Echo-Width (m)")
+
+        plt.title(
+            f"{self.scatterer} Bistatic Echo-Width | "
+            f"Order = {self.basis_order} | "
+            f"RMSE = {rmse*100:.2f}%"
+        )
+
+        plt.xlim(0, 360)
+        plt.xticks(np.arange(0, 361, 45))
+        plt.legend()
+        plt.grid(True)
+        plt.tight_layout()
+
+        return phi, sigma_FEM, sigma_exact, rmse
 
     def plot_fields(self):
 
@@ -821,5 +1038,9 @@ if __name__ == "__main__":
 
     if fem.scatterer in ["PEC", "Dielectric"]:
         fem.calculate_error()
+
+        phi, sigma_FEM, sigma_exact, rmse_echo = (
+            fem.calculate_echo_width()
+        )
 
     fem.plot_fields()
